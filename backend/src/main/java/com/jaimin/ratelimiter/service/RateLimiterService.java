@@ -1,9 +1,11 @@
 package com.jaimin.ratelimiter.service;
 
-import java.time.Duration;
-import java.util.concurrent.TimeUnit;
+import java.util.Collections;
+import java.util.List;
 
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Service;
 
 import com.jaimin.ratelimiter.model.Client;
@@ -12,27 +14,34 @@ import com.jaimin.ratelimiter.model.Client;
 public class RateLimiterService {
     private final StringRedisTemplate redisTemplate;
 
-    public RateLimiterService(StringRedisTemplate redisTemplate){
+    private final RedisScript<List<Long>> rateLimitScript;
+
+    @SuppressWarnings("unchecked")
+    public RateLimiterService(StringRedisTemplate redisTemplate) {
         this.redisTemplate = redisTemplate;
+        this.rateLimitScript = (RedisScript<List<Long>>) (RedisScript<?>) RedisScript
+        .of(new ClassPathResource("scripts/rate_limiter.lua"), List.class);
+
     }
 
     public RateLimitResult checkLimit(Client client) {
-        String key = "rate_limit:"+client.getApiKey();
+        String key = "rate_limit:" + client.getApiKey();
 
-        Long count = redisTemplate.opsForValue().increment(key);
+        List<Long> result = redisTemplate.execute(
+                rateLimitScript,
+                Collections.singletonList(key),
+                String.valueOf(client.getRateLimit()),
+                String.valueOf(client.getRateLimitWindowSeconds()));
 
-        if(count != null && count == 1){
-            redisTemplate.expire(key, Duration.ofSeconds(client.getRateLimitWindowSeconds()));
-        }
+        boolean isAllowed = result.get(0) == 1;
 
-        boolean isAllowed = count != null && count <= client.getRateLimit();
+        long count = result.get(1);
+        long ttl = result.get(2);
 
-        long remaining = Math.max(0, client.getRateLimit() - (count == null?0:count ));
+        long remaining = Math.max(0, client.getRateLimit() - count);
 
-        Long ttl = redisTemplate.getExpire(key,TimeUnit.SECONDS);
+        long retryAfterSeconds = (ttl > 0) ? ttl : client.getRateLimitWindowSeconds();
 
-        long retryAfterSeconds = (ttl != null && ttl > 0) ? ttl : client.getRateLimitWindowSeconds();
-
-        return new RateLimitResult(isAllowed,remaining,retryAfterSeconds);
+        return new RateLimitResult(isAllowed, remaining, retryAfterSeconds);
     }
 }
