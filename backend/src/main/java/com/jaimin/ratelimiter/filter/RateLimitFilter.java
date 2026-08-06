@@ -11,15 +11,17 @@ import com.jaimin.ratelimiter.model.Client;
 import com.jaimin.ratelimiter.model.RequestLog;
 import com.jaimin.ratelimiter.repository.ClientRepository;
 import com.jaimin.ratelimiter.repository.RequestLogRepository;
+import com.jaimin.ratelimiter.service.RateLimitResult;
 import com.jaimin.ratelimiter.service.RateLimiterService;
 
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import tools.jackson.databind.ObjectMapper;
 
 @Component
-public class RateLimitFilter extends OncePerRequestFilter{
+public class RateLimitFilter extends OncePerRequestFilter {
 
     private final ClientRepository clientRepository;
 
@@ -27,10 +29,16 @@ public class RateLimitFilter extends OncePerRequestFilter{
 
     private final RequestLogRepository requestLogRepository;
 
-    public RateLimitFilter(ClientRepository clientRepository, RateLimiterService rateLimiterService, RequestLogRepository requestLogRepository){
+    private final ObjectMapper objectMapper;
+
+    public RateLimitFilter(ClientRepository clientRepository,
+            RateLimiterService rateLimiterService,
+            RequestLogRepository requestLogRepository,
+            ObjectMapper objectMapper) {
         this.clientRepository = clientRepository;
         this.rateLimiterService = rateLimiterService;
         this.requestLogRepository = requestLogRepository;
+        this.objectMapper = objectMapper;
     }
 
     @Override
@@ -43,39 +51,47 @@ public class RateLimitFilter extends OncePerRequestFilter{
             throws ServletException, IOException {
         String apiKey = request.getHeader("X-API-Key");
 
-        if(apiKey == null){
-            response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
-            response.getWriter().write("Missing X-API-KEY header");
+        if (apiKey == null) {
+            writeError(response, HttpServletResponse.SC_UNAUTHORIZED, "Missing X-API-Key header");
             return;
         }
 
         Optional<Client> clientOpt = clientRepository.findByApiKey(apiKey);
 
         if (clientOpt.isEmpty()) {
-            response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
-            response.getWriter().write("Invalid API key");
+            writeError(response, HttpServletResponse.SC_UNAUTHORIZED, "Invalid API key");
             return;
         }
 
         Client client = clientOpt.get();
 
-        boolean isAllowed = rateLimiterService.isAllowed(client);
+        RateLimitResult result = rateLimiterService.checkLimit(client);
 
         RequestLog requestLog = new RequestLog();
         requestLog.setClient(client);
-        requestLog.setAllowed(isAllowed);
+        requestLog.setAllowed(result.allowed());
         requestLog.setEndpoint(request.getRequestURI());
         requestLog.setRequestedAt(LocalDateTime.now());
 
+        response.setHeader("X-RateLimit-Limit", String.valueOf(client.getRateLimit()));
+        response.setHeader("X-RateLimit-Remaining", String.valueOf(result.remaining()));
+
         requestLogRepository.save(requestLog);
 
-        if(!isAllowed){
-            response.setStatus(429);
-            response.getWriter().write("Rate limit exceeded!");
+        if (!result.allowed()) {
+            response.setHeader("Retry-After", String.valueOf(result.retryAfterSeconds()));
+            writeError(response, 429, "Rate limit exceeded!");
             return;
         }
 
         filterChain.doFilter(request, response);
     }
-    
+
+    private void writeError(HttpServletResponse response, int status, String message)
+            throws IOException {
+        response.setStatus(status);
+        response.setContentType("application/json;charset=UTF-8");
+        response.getWriter().write(objectMapper.writeValueAsString(new ErrorResponse(message)));
+    }
+
 }
