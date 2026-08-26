@@ -6,7 +6,6 @@ A Redis-backed API rate limiter with a monitoring dashboard.
 
 - `backend/` — Spring Boot (Java), rate limiting API
 - `frontend/` — Next.js dashboard (not yet set up)
-- `docker-compose.yml` — local Postgres + Redis for development
 
 ## Status
 
