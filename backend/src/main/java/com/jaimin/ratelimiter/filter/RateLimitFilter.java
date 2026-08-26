@@ -43,7 +43,8 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) throws ServletException {
-        return request.getRequestURI().equals("/api/health");
+        String uri = request.getRequestURI();
+        return uri.equals("/api/health") || uri.equals("/api/logs");
     }
 
     @Override
